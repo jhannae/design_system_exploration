@@ -18,7 +18,7 @@
  * - ratio: multiplicative growth factor between named tiers (Minor Third 1.2, Major Third 1.25, etc.).
  * - tiers: semantic layers (Micro, XS, S, M, L, XL, 2XL, 3XL ...).
  * - densityProfile: modifies effective ratio or step selection (e.g., 'compact', 'comfortable', 'spacious').
- * - fluidBands: certain larger tiers smoothly interpolate across viewport clamp (e.g., L–3XL grow slightly between 640px and 1440px).
+ * - fluidBands: certain larger tiers smoothly interpolate across viewport clamp (e.g., L–3XL grow slightly between 640px and 1920px).
  * - scenarioAdjustments: domain-specific delta rules (Dashboard compress large tiers; Marketing allow expansion above XL).
  */
 
@@ -37,7 +37,7 @@ export interface SpacingBaseConfig {
   snap?: number;             // pixel grid snap (standardized to 2px in current UI; retain for potential future configurability)
   fluid?: boolean;           // enable viewport modulation for upper tiers
   fluidMinVw?: number;       // start interpolation (e.g., 640)
-  fluidMaxVw?: number;       // end interpolation (e.g., 1440)
+  fluidMaxVw?: number;       // end interpolation (e.g., 1920)
   fluidGain?: number;        // max % expansion for largest tiers (0.0 - 0.35)
 }
 
@@ -129,7 +129,7 @@ export function generateSpacingLattice(context: SpacingContextInput, base: Parti
     snap: base.snap ?? 2,
     fluid: base.fluid ?? true,
     fluidMinVw: base.fluidMinVw ?? 640,
-    fluidMaxVw: base.fluidMaxVw ?? 1440,
+  fluidMaxVw: base.fluidMaxVw ?? 1920,
     fluidGain: base.fluidGain ?? 0.18,
   };
   const scen = scenarioMod(context.scenario);

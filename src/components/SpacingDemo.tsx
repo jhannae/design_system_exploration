@@ -71,9 +71,9 @@ export const SpacingDemo: React.FC = () => {
   const [snap, setSnap] = useState(2);
   const [fluid, setFluid] = useState(true);
   const [fluidMinVw, setFluidMinVw] = useState(640);
-  const [fluidMaxVw, setFluidMaxVw] = useState(1440);
+  const [fluidMaxVw, setFluidMaxVw] = useState(1920);
   const [fluidGain, setFluidGain] = useState(0.18);
-  const [viewportWidth, setViewportWidth] = useState(1280);
+  const [viewportWidth, setViewportWidth] = useState(1920);
   const [showRaw, setShowRaw] = useState(false);
 
   // Scenario-driven suggestion model (lightweight heuristic; can be refined later or AI-driven)

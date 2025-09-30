@@ -22,7 +22,7 @@ function reseedDashboard() {
 }
 
 export function DashboardScenario(props: ScenarioProps) {
-  const { density, spacingMap, resolveSize, resolveLineHeight, typographic, safeText, styles, width, minViewport, maxViewport, debugSpacingOverlay } = props;
+  const { density, spacingMap, resolveSize, resolveLineHeight, typographic, safeText, styles, width, minViewport, maxViewport, debugSpacingOverlay, semanticMapping, onRemapRole, getSemanticSize } = props;
   // -----------------------------------------------------------------------
   // Spacing Debug Overlay --------------------------------------------------
   // Activate by appending ?spacingOverlay=1 to the URL or setting
@@ -97,11 +97,30 @@ export function DashboardScenario(props: ScenarioProps) {
     stableDataRef.current = undefined as any; // clear so it regenerates next render
     setDataVersion(v => v + 1);
   };
-  const display = resolveSize('display');
-  const h2 = resolveSize('h2');
-  const body = resolveSize('body');
-  const caption = resolveSize('caption');
+  // Helper to get mapped semantic sizes
+  const mapSize = (logicalId: string, fallback: string) => {
+    if (getSemanticSize) return getSemanticSize(logicalId, fallback);
+    const semantic = (semanticMapping && semanticMapping[logicalId]) || fallback;
+    const size = resolveSize(semantic);
+    const lineHeight = resolveLineHeight(semantic, size);
+    return { size, lineHeight, semantic };
+  };
+  const { size: display, semantic: semanticDisplay } = mapSize('dashboard.header','display');
+  const { size: captionSize } = mapSize('dashboard.updated','caption');
+  const { size: cardLabelSize } = mapSize('dashboard.card.metricLabel','caption');
+  const { size: cardMetricSize } = mapSize('dashboard.card.metricValue','h2');
+  const { size: cardDeltaSize } = mapSize('dashboard.card.delta','subtitle');
+  const { size: cardWindowSize } = mapSize('dashboard.card.window','caption');
   const gridRef = useRef<HTMLDivElement|null>(null);
+  // Drag hover target id (single target focus) for opacity dimming
+  const [dragHoverId, setDragHoverId] = useState<string|null>(null);
+  const dragEnter = (id:string) => setDragHoverId(id);
+  const dragLeave = (id:string) => setDragHoverId(prev => prev === id ? null : prev);
+  const dragStyle = (id:string): React.CSSProperties | undefined => {
+    if (!dragHoverId) return undefined;
+    if (dragHoverId === id) return { outline:'1.5px solid #2563eb', outlineOffset:2, background:'rgba(37,99,235,0.05)' };
+    return { opacity:0.28, transition:'opacity 120ms' };
+  };
   const [gapRects, setGapRects] = useState<{left:number;top:number;width:number;height:number}[]>([]);
   const [hoverPadIdx, setHoverPadIdx] = useState<number|null>(null);
 
@@ -131,8 +150,34 @@ export function DashboardScenario(props: ScenarioProps) {
                   boxShadow: 'inset 0 0 0 1px #ff8fc0',
                 } : {})
               }}>
-                {typographic(<div style={{ fontWeight: 700, marginBottom: 4 }}>{safeText('dashboard.title')}</div>, display, Math.round(display * 1.1))}
-                {typographic(<div style={{ opacity: 0.7 }}>{safeText('dashboard.updated')}</div>, caption, Math.round(caption * 1.2))}
+                <div
+                  draggable
+                  onDragStart={e => { e.dataTransfer.setData('text/x-semantic-role', semanticDisplay); e.dataTransfer.effectAllowed='copy'; }}
+                  onDragOver={e => { e.preventDefault(); e.dataTransfer.dropEffect='copy'; }}
+                  onDragEnter={e => { e.preventDefault(); dragEnter('dashboard.header'); }}
+                  onDragLeave={() => dragLeave('dashboard.header')}
+                  onDrop={e => { e.preventDefault(); const role = e.dataTransfer.getData('text/x-semantic-role'); if (role && onRemapRole) onRemapRole('dashboard.header', role); dragLeave('dashboard.header'); }}
+                  data-logical="dashboard.header"
+                  style={dragStyle('dashboard.header')}
+                >
+                  {typographic(<div style={{ fontWeight: 700, marginBottom: 4 }}>{safeText('dashboard.title')}</div>, display, Math.round(display * 1.1))}
+                </div>
+                {(() => {
+                  const updatedText = safeText('dashboard.updated');
+                  if (!updatedText || !updatedText.trim()) return null; // avoid empty droppable region creating awkward highlight gap
+                  return (
+                    <div
+                      onDragOver={e => { e.preventDefault(); e.dataTransfer.dropEffect='copy'; }}
+                      onDragEnter={e => { e.preventDefault(); dragEnter('dashboard.updated'); }}
+                      onDragLeave={() => dragLeave('dashboard.updated')}
+                      onDrop={e => { e.preventDefault(); const role = e.dataTransfer.getData('text/x-semantic-role'); if (role && onRemapRole) onRemapRole('dashboard.updated', role); dragLeave('dashboard.updated'); }}
+                      data-logical="dashboard.updated"
+                      style={dragStyle('dashboard.updated')}
+                    >
+                      {typographic(<div style={{ opacity: 0.7 }}>{updatedText}</div>, captionSize, Math.round(captionSize * 1.2))}
+                    </div>
+                  );
+                })()}
               </header>
             );
         })()}
@@ -338,12 +383,12 @@ export function DashboardScenario(props: ScenarioProps) {
                 }
                 const spanTwoRows = !narrowStack && width > 1100 && i === 0;
                 const fixedHeight = midRange || narrowStack ? undefined : (spanTwoRows ? rowHeight * 2 : rowHeight);
-                const labelSize = Math.max(11, caption || Math.round(h2 * 0.55));
-                const metricSize = h2;
+                const labelSize = Math.max(11, cardLabelSize || Math.round(cardMetricSize * 0.55));
+                const metricSize = cardMetricSize;
                 const labelLH = resolveLineHeight('caption', labelSize);
                 const metricLH = resolveLineHeight('h2', metricSize);
-                const deltaLH = resolveLineHeight('body', body);
-                const footnoteLH = resolveLineHeight('caption', caption);
+                const deltaLH = resolveLineHeight('body', cardDeltaSize);
+                const footnoteLH = resolveLineHeight('caption', cardWindowSize);
                 // Unified ramp-based internal card padding: derive directly from container padX/padY values.
                 // This ensures gap, container padding, and card padding all share the same treated ramp.
                 // Only contextual modifier retained: hero card gets a +15% scale.
@@ -424,11 +469,47 @@ export function DashboardScenario(props: ScenarioProps) {
                       background:'#fff',
                       position:'relative'
                     }}>
-                      {typographic(<div style={{ fontWeight: 600, opacity: 0.85, marginTop: spacingMap.xs }}>{`${safeText('dashboard.revenue')} ${i+1}`}</div>, labelSize, labelLH)}
-                      {typographic(<div style={{ fontWeight: 700, letterSpacing: -0.5 }}>{metric}</div>, metricSize, metricLH)}
+                      <div
+                        onDragEnter={e => { e.preventDefault(); dragEnter('dashboard.card.metricLabel'); }}
+                        onDragLeave={() => dragLeave('dashboard.card.metricLabel')}
+                        onDragOver={e => { e.preventDefault(); }}
+                        onDrop={e => { e.preventDefault(); const role = e.dataTransfer.getData('text/x-semantic-role'); if (role && onRemapRole) onRemapRole('dashboard.card.metricLabel', role); dragLeave('dashboard.card.metricLabel'); }}
+                        data-logical="dashboard.card.metricLabel"
+                        style={dragStyle('dashboard.card.metricLabel')}
+                      >
+                        {typographic(<div style={{ fontWeight: 600, opacity: 0.85 }}>{`${safeText('dashboard.revenue')} ${i+1}`}</div>, labelSize, labelLH)}
+                      </div>
+                      <div
+                        onDragEnter={e => { e.preventDefault(); dragEnter('dashboard.card.metricValue'); }}
+                        onDragLeave={() => dragLeave('dashboard.card.metricValue')}
+                        onDragOver={e => { e.preventDefault(); }}
+                        onDrop={e => { e.preventDefault(); const role = e.dataTransfer.getData('text/x-semantic-role'); if (role && onRemapRole) onRemapRole('dashboard.card.metricValue', role); dragLeave('dashboard.card.metricValue'); }}
+                        data-logical="dashboard.card.metricValue"
+                        style={dragStyle('dashboard.card.metricValue')}
+                      >
+                        {typographic(<div style={{ fontWeight: 700, letterSpacing: -0.5 }}>{metric}</div>, metricSize, metricLH)}
+                      </div>
                       {artifact && <div style={{ marginTop: 2, flexGrow: 0, maxHeight: availableChart }}>{artifact}</div>}
-                      {typographic(<div style={{ color: positive ? '#107c10' : '#c50f1f', fontWeight: 500 }}>{positive ? '+' : ''}{delta}% vs last week</div>, body, deltaLH)}
-                      {typographic(<div style={{ textTransform: 'uppercase', letterSpacing: 0.5, opacity: 0.65 }}>{safeText('dashboard.window')}</div>, caption, footnoteLH)}
+                      <div
+                        onDragEnter={e => { e.preventDefault(); dragEnter('dashboard.card.delta'); }}
+                        onDragLeave={() => dragLeave('dashboard.card.delta')}
+                        onDragOver={e => { e.preventDefault(); }}
+                        onDrop={e => { e.preventDefault(); const role = e.dataTransfer.getData('text/x-semantic-role'); if (role && onRemapRole) onRemapRole('dashboard.card.delta', role); dragLeave('dashboard.card.delta'); }}
+                        data-logical="dashboard.card.delta"
+                        style={dragStyle('dashboard.card.delta')}
+                      >
+                        {typographic(<div style={{ color: positive ? '#107c10' : '#c50f1f', fontWeight: 500 }}>{positive ? '+' : ''}{delta}% vs last week</div>, cardDeltaSize, deltaLH)}
+                      </div>
+                      <div
+                        onDragEnter={e => { e.preventDefault(); dragEnter('dashboard.card.window'); }}
+                        onDragLeave={() => dragLeave('dashboard.card.window')}
+                        onDragOver={e => { e.preventDefault(); }}
+                        onDrop={e => { e.preventDefault(); const role = e.dataTransfer.getData('text/x-semantic-role'); if (role && onRemapRole) onRemapRole('dashboard.card.window', role); dragLeave('dashboard.card.window'); }}
+                        data-logical="dashboard.card.window"
+                        style={dragStyle('dashboard.card.window')}
+                      >
+                        {typographic(<div style={{ textTransform: 'uppercase', letterSpacing: 0.5, opacity: 0.65, marginBottom: (spacingMap.xs + 2) }}>{safeText('dashboard.window')}</div>, cardWindowSize, footnoteLH)}
+                      </div>
                       {debugSpacing && hoverPadIdx === i && (
                         <div style={{
                           position:'absolute',

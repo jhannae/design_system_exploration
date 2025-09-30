@@ -30,4 +30,8 @@ export interface ScenarioProps {
   styles: Record<string,string>;
   // Debug / visualization flags
   debugSpacingOverlay?: boolean; // externally force spacing debug overlay (e.g., UI toggle)
+  // Experimental semantic mapping overrides
+  semanticMapping?: Record<string,string>; // logicalId -> semantic role
+  onRemapRole?: (logicalId:string, newSemantic:string) => void;
+  getSemanticSize?: (logicalId:string, fallbackSemantic:string) => { size:number; lineHeight:number; semantic:string };
 }

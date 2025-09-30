@@ -1,10 +1,13 @@
 import { Button, Checkbox, Divider, makeStyles, shorthands, Title2, Tooltip, Switch, Input, RadioGroup, Radio, Dropdown, Option } from "@fluentui/react-components";
+import React from "react";
 import { buildSpacingDynamics } from '../utils/spacingDynamics';
 import { getLocaleMeta } from '../i18n/meta';
 import { adaptLineHeight, adaptLetterSpacing } from '../i18n/typographyAdapt.ts';
 import { t, tArray } from '../i18n/resolver';
 import { localeFromLanguage } from '../i18n/localeUtil';
 import { useMemo, useState, useRef, useEffect, lazy, Suspense } from 'react';
+import { typefaceProfiles, typefaceProfileMap, BASE_TYPEFACE_ID, computeTypefaceScale } from '../typography/typefaceProfiles';
+import { getDefaultScenarioMapping } from '../mapping/scenarioMappings';
 
 // Hoisted lazy-loaded scenario components (stable identities across renders)
 const ChatScenario = lazy(()=>import('../scenarios/ChatScenario'));
@@ -23,7 +26,9 @@ const useStyles = makeStyles({
     // Allow wider experimentation: previously capped at 1500px which caused slider > ~1450 to appear static.
     // Use a large clamp; if truly unbounded is desired, set maxWidth: 'none'.
     ...shorthands.padding('32px'),
-    maxWidth: '1900px',
+    // Increased from 1900px → 2600px so that a 2200px virtual viewport (plus 64px padding) is no longer constrained.
+    // If you want completely unconstrained growth, change to maxWidth: 'none'.
+    maxWidth: '2600px',
     margin: '0 auto',
   },
   controlsBar: {
@@ -164,36 +169,61 @@ interface VizProps {
   spacingTokens?: { id: string; value: number }[]; // live spacing ramp tokens (optional)
   suppressTypeHover?: boolean; // disable size/line-height hover tooltip (used on spacing page)
   defaultSpacingOverlay?: boolean; // if true, initialize dashboard spacing overlay on mount
+  activeDragSemantic?: string | null; // current semantic token being dragged (for target highlighting)
 }
 
 // Map ramp indices to semantic roles adaptively.
 function deriveSemanticRoles(ramp: number[], steps: number, negativeSteps: number) {
-  // Defensive: empty ramp → no roles
   if (!ramp || !ramp.length) return [] as { index:number; role:string }[];
-  const positives = Math.min(steps, ramp.length - negativeSteps); // ensure within bounds
-  const roles: { index: number; role: string }[] = [];
-  for (let i = 0; i < ramp.length; i++) {
+  const positives = Math.min(steps, ramp.length - negativeSteps);
+  const roles: { index:number; role:string }[] = [];
+  const baseIndex = positives - 1; // smallest positive index always maps to body
+  if (positives <= 0) return roles; // nothing
+
+  // Deterministic, non-overlapping hierarchy strategy:
+  // Always reserve base for body. Fill from the top down with: display, h1, h2, h3, then (if room AND positives >= 6) subtitle, then any remaining (rare) as body.
+  // This ensures subtitle never displaces body and body is always present.
+  const roleByIndex: string[] = new Array(positives).fill('body');
+  roleByIndex[baseIndex] = 'body';
+  if (positives >= 1) roleByIndex[0] = baseIndex === 0 ? 'body' : 'display';
+  let cursor = 1;
+  const headingOrder = ['h1','h2','h3'];
+  for (const h of headingOrder) {
+    if (cursor >= baseIndex) break;
+    if (positives > cursor) { roleByIndex[cursor] = h; cursor++; }
+  }
+  if (positives >= 6 && cursor < baseIndex) {
+    // Insert subtitle just before trailing space(s) above body.
+    roleByIndex[cursor] = 'subtitle';
+    cursor++;
+  }
+  // Any remaining indices (between cursor and baseIndex) remain 'body'.
+  for (let i = 0; i < positives; i++) {
+    roles.push({ index: i, role: roleByIndex[i] });
+  }
+  // Negatives
+  for (let ni = positives; ni < ramp.length; ni++) {
+    if (ni >= positives + negativeSteps) break; // ignore any extra values beyond specified negative steps
+    const negStart = positives;
+    const captionSpan = Math.max(0, negativeSteps - 1);
     let role: string;
-    if (i === 0) role = 'display';
-    else if (i === 1) role = 'h1';
-    else if (i === 2) role = 'h2';
-    else if (i === 3) role = 'h3';
-    else if (i >= positives && i < positives + Math.max(0, negativeSteps - 1)) role = 'caption';
-    else if (i >= positives + Math.max(0, negativeSteps - 1)) role = 'footnote';
-    else role = 'body';
-    roles.push({ index: i, role });
+    if (ni === negStart) role = 'caption';
+    else if (ni > negStart && ni < negStart + captionSpan) role = 'caption';
+    else role = 'footnote';
+    roles.push({ index: ni, role });
   }
   return roles;
 }
 
 export function ContextualVisualization(props: VizProps) {
-  const { context, platform, density='standard', suggestedRamp, customRamp, originalCustomRamp, overrideMap = {}, rampMode, steps, negativeSteps, externalViewportWidth, onViewportChange, spacingBaseMin, spacingBaseMax, spacingRatioMin, spacingRatioMax, persistedFluidEnabled, persistedMinViewport, persistedMaxViewport, persistedEasing, spacingTokens, suppressTypeHover, defaultSpacingOverlay } = props;
+  const { context, platform, density='standard', suggestedRamp, customRamp, originalCustomRamp, overrideMap = {}, rampMode, steps, negativeSteps, externalViewportWidth, onViewportChange, spacingBaseMin, spacingBaseMax, spacingRatioMin, spacingRatioMax, persistedFluidEnabled, persistedMinViewport, persistedMaxViewport, persistedEasing, spacingTokens, suppressTypeHover, defaultSpacingOverlay, activeDragSemantic } = props;
   // Decide which ramp powers semantic mapping for live preview (compare mode uses custom for live visual while showing diff)
   const activeRamp = rampMode === 'suggested' ? suggestedRamp : customRamp.length ? customRamp : suggestedRamp;
   const styles = useStyles();
 
   // Virtual viewport width state
-  const [width, setWidth] = useState(() => externalViewportWidth ?? (platform === 'Mobile' ? 414 : platform === 'Tablet' ? 834 : 1280));
+  // Default desktop canvas elevated to 1920 to match common design starting point
+  const [width, setWidth] = useState(() => externalViewportWidth ?? (platform === 'Mobile' ? 414 : platform === 'Tablet' ? 834 : 1920));
   const [hoverInfo, setHoverInfo] = useState<{ x: number; y: number; text: string } | null>(null);
   // Robust tooltip dismissal: if pointer leaves shell, window loses focus, user scrolls page, or visibility changes, clear hoverInfo
   useEffect(() => {
@@ -227,7 +257,8 @@ export function ContextualVisualization(props: VizProps) {
   // Fluid scaling state (advanced)
   const [fluidEnabled, setFluidEnabled] = useState(persistedFluidEnabled ?? true);
   const [minViewport, setMinViewport] = useState(persistedMinViewport ?? 360);
-  const [maxViewport, setMaxViewport] = useState(persistedMaxViewport ?? 1440);
+  // Extend fluid max viewport to 1920 (was 1440) so clamp growth continues across larger desktop artboards
+  const [maxViewport, setMaxViewport] = useState(persistedMaxViewport ?? 1920);
     // Track manual width adjustments to avoid overriding on platform changes
     const userAdjustedWidthRef = useRef(false);
   // Legacy per-role min scaling removed in favor of hybrid morph approach
@@ -333,20 +364,67 @@ export function ContextualVisualization(props: VizProps) {
       setAutoSeedMeta({ seeded:true, from: rampMode==='suggested' ? 'suggested':'custom', display: derived.display, body: derived.body, ratioDerived: +derived.ratio.toFixed(4) });
     }
   };
-  // Derived (language modulated) ratio max
+  // Typeface selection (baseline default). Persisting externally could be added later.
+  const [typefaceId, setTypefaceId] = useState<string>(BASE_TYPEFACE_ID);
+  const typefaceProfile = typefaceProfileMap[typefaceId] || typefaceProfileMap[BASE_TYPEFACE_ID];
+  const baselineTypeface = typefaceProfileMap[BASE_TYPEFACE_ID];
+  const typefaceScale = useMemo(() => computeTypefaceScale(typefaceProfile, baselineTypeface), [typefaceProfile, baselineTypeface]);
+  const typefaceRatioDamping = typefaceProfile.adjustments?.ratioDamping || 0;
+  const typefaceLineHeightTweak = typefaceProfile.adjustments?.lineHeightTweak || 0;
+
+  // Ensure diagnostics (inside the Tokens panel) surface automatically when a non-baseline typeface is chosen.
+  useEffect(() => {
+    if (typefaceId !== BASE_TYPEFACE_ID && !previewTokensOpen) {
+      setPreviewTokensOpen(true);
+    }
+  }, [typefaceId, previewTokensOpen]);
+
+  // Derived (language modulated + typeface damped) ratio max
   const hybridRatioMax = useMemo(()=> {
-    // Script-specific modulation:
-    // CJK: slightly reduce extreme contrast (dense glyph blocks) → -3%
-    // Arabic: keep almost identical; cursive forms tolerate contrast → -1%
-    // Latin: unchanged
-    if (language === 'Japanese' || language === 'Chinese' || language === 'Korean') return +(hybridRatioMaxBase * 0.97).toFixed(4);
-    if (language === 'Arabic') return +(hybridRatioMaxBase * 0.99).toFixed(4);
-    return hybridRatioMaxBase;
-  }, [language, hybridRatioMaxBase]);
+    let r = hybridRatioMaxBase;
+    // Script-specific modulation
+    if (language === 'Japanese' || language === 'Chinese' || language === 'Korean') r *= 0.97;
+    else if (language === 'Arabic') r *= 0.99;
+    // Typeface ratio damping (after script so script intent preserved)
+    if (typefaceRatioDamping && r > 1) {
+      const above = r - 1;
+      r = 1 + above * (1 - typefaceRatioDamping);
+    }
+    return +r.toFixed(4);
+  }, [language, hybridRatioMaxBase, typefaceRatioDamping]);
+
   const [foldingEnabled, setFoldingEnabled] = useState(true);
   const [foldWidth, setFoldWidth] = useState(520); // threshold below which roles fold
   // Dashboard-specific debug: spacing overlay toggle
   const [debugSpacingOverlay, setDebugSpacingOverlay] = useState(!!defaultSpacingOverlay);
+  // Suggested vs Custom mapping state
+  const [mappingMode, setMappingMode] = useState<'suggested'|'custom'>('suggested');
+  // Always the default mapping for the scenario (immutable)
+  const [suggestedMapping, setSuggestedMapping] = useState<Record<string,string>>(()=> getDefaultScenarioMapping(context));
+  // User-editable mapping, starts as a copy of suggestedMapping
+  const [customMapping, setCustomMapping] = useState<Record<string,string>>(()=> getDefaultScenarioMapping(context));
+  // Reset mappings when context changes
+  useEffect(() => {
+    const def = getDefaultScenarioMapping(context);
+    setSuggestedMapping(def);
+    setCustomMapping(def);
+  }, [context]);
+  // Only allow drag/drop in custom mode
+  const handleRemapRole = (logicalId:string, semantic:string) => {
+    // If user performs a remap while viewing suggested, promote to custom mode automatically
+    if (mappingMode === 'suggested') {
+      setMappingMode('custom');
+    }
+    setCustomMapping(m => ({ ...m, [logicalId]: semantic }));
+  };
+  // Provide helper to scenarios to fetch size by logical id (semantic fallback if unmapped)
+  const getSemanticSize = (logicalId:string, fallbackSemantic:string) => {
+    const mapping = mappingMode === 'suggested' ? suggestedMapping : customMapping;
+    const semantic = mapping[logicalId] || fallbackSemantic;
+    const size = resolveSize(semantic);
+    const lineHeight = resolveLineHeight(semantic, size);
+    return { size, lineHeight, semantic };
+  };
 
   // Email Client scenario specific state (hoisted to top-level to avoid conditional hook issues)
   const [emailSelectedIdx, setEmailSelectedIdx] = useState(0);
@@ -384,7 +462,44 @@ export function ContextualVisualization(props: VizProps) {
   // Breakpoint label
   const breakpoint = width < 600 ? 'XS' : width < 900 ? 'SM' : width < 1240 ? 'MD' : 'LG';
 
+
   const roles = useMemo(() => deriveSemanticRoles(activeRamp, steps, negativeSteps), [activeRamp, steps, negativeSteps]);
+  // Debug: expose derived positive role order (enable via URL hash #debug-roles)
+  const debugRolesActive = typeof window !== 'undefined' && window.location.hash.includes('debug-roles');
+
+  // Typeface-adjusted ramp (for diagnostics + potential reseed)
+  const typefaceAdjustedRamp = useMemo(()=> {
+    return activeRamp.map((val, idx) => {
+      const role = roles[idx]?.role;
+      if (!role) return val;
+      const isMinor = role === 'caption' || role === 'footnote';
+      const scaled = isMinor ? val * (1 + (typefaceScale - 1) * 0.5) : val * typefaceScale;
+      return +scaled.toFixed(3);
+    });
+  }, [activeRamp, roles, typefaceScale]);
+
+  // Auto reseed when typeface changes (if user hasn't manually adjusted hybrid values)
+  useEffect(()=> {
+    if (hasUserAdjustedHybrid.current) return;
+    if (!typefaceAdjustedRamp.length) return;
+    const stepsCount = steps;
+    if (stepsCount < 2) return;
+    const display = typefaceAdjustedRamp[0];
+    const bodyIndex = stepsCount - 1;
+    const body = typefaceAdjustedRamp[bodyIndex];
+    if (!display || !body) return;
+    const ratioVal = Math.pow(display / body, 1 / (stepsCount - 1));
+    if (!isFinite(ratioVal) || ratioVal <= 0) return;
+    const baseMax = Math.max(12, Math.round(body));
+    const baseMin = Math.max(10, Math.min(baseMax - 4, Math.round(body * 0.78)));
+    const ratioMaxBase = Math.min(1.6, Math.max(1.12, +ratioVal.toFixed(4)));
+    const ratioMinTarget = 1 + (ratioMaxBase - 1) * 0.45;
+    setHybridBaseMax(baseMax);
+    setHybridBaseMin(baseMin);
+    setHybridRatioMaxBase(ratioMaxBase);
+    setHybridRatioMin(+ratioMinTarget.toFixed(3));
+    setAutoSeedMeta(m => m ? { ...m, display, body, ratioDerived: +ratioVal.toFixed(4) } : m);
+  }, [typefaceId, typefaceAdjustedRamp, steps]);
 
   // Helper to grab first index matching role (for simplicity) or fallback
   // Always use the current ramp (activeRamp) for semantic role font sizes
@@ -402,11 +517,30 @@ export function ContextualVisualization(props: VizProps) {
   }, [activeRamp]);
 
   // Base sizes lookup for semantic roles (always from activeRamp)
-  const semanticBase = useMemo(() => {
+  // Raw semantic mapping (unscaled)
+  const semanticBaseRaw = useMemo(() => {
     const out: Record<string, number> = {};
-    ['display','h1','h2','h3','body','caption','footnote'].forEach(r => out[r] = sizeFor(r));
+    ['display','h1','h2','h3','subtitle','body','caption','footnote'].forEach(r => out[r] = sizeFor(r));
     return out;
   }, [roles, activeRamp]);
+
+  // Apply typeface perceived size normalization (scale around baseline). We only scale positive & body roles; keep caption/footnote closer to original to avoid sub-12 issues.
+  const semanticBase = useMemo(() => {
+    const out: Record<string, number> = {};
+    Object.entries(semanticBaseRaw).forEach(([role, val]) => {
+      if (val == null) { out[role] = val as any; return; }
+      const isMinor = role === 'caption' || role === 'footnote';
+      const applied = isMinor ? val * (1 + (typefaceScale - 1) * 0.5) : val * typefaceScale;
+      out[role] = +applied.toFixed(3);
+    });
+    return out;
+  }, [semanticBaseRaw, typefaceScale]);
+
+  // Font family resolution: prefer language-specific stack for non-Latin scripts, otherwise the typeface profile stack
+  const activeFontFamily = useMemo(() => {
+    if (language !== 'Latin') return fontStacks[language] || fontStacks.Latin;
+    return typefaceProfile.fontStack || fontStacks.Latin;
+  }, [language, typefaceProfile]);
 
   // Language-specific font stacks
   const fontStacks: Record<string,string> = {
@@ -429,36 +563,38 @@ export function ContextualVisualization(props: VizProps) {
     h1: { max: 1.1, min: 1.05 },
     h2: { max: 1.15, min: 1.08 },
     h3: { max: 1.2, min: 1.12 },
+    subtitle: { max: 1.32, min: 1.25 },
     body: { max: 1.5, min: 1.42 },
     caption: { max: 1.25, min: 1.18 },
     footnote: { max: 1.2, min: 1.15 },
   };
 
-  // Adjust line-height multipliers slightly for dense CJK scripts
+  // Adjust line-height multipliers for script + typeface line-height tweak
   const adjustedLineHeightMultipliers = useMemo(()=> {
-    if (language === 'Latin') return lineHeightMultipliers;
     const clone = JSON.parse(JSON.stringify(lineHeightMultipliers)) as typeof lineHeightMultipliers;
     if (language === 'Arabic') {
-      // Arabic (especially with diacritics) benefits from a touch more vertical space
       clone.display.max *= 1.04; clone.display.min *= 1.03;
       clone.h1.max *= 1.04; clone.h1.min *= 1.03;
       clone.h2.max *= 1.05; clone.h2.min *= 1.035;
       clone.h3.max *= 1.06; clone.h3.min *= 1.04;
-      clone.body.max *= 1.08; clone.body.min *= 1.06;
+  clone.body.max *= 1.08; clone.body.min *= 1.06;
+  if (clone.subtitle) { clone.subtitle.max *= 1.05; clone.subtitle.min *= 1.04; }
       clone.caption.max *= 1.06; clone.caption.min *= 1.045;
       clone.footnote.max *= 1.05; clone.footnote.min *= 1.04;
-      return clone;
+    } else if (language === 'Japanese' || language === 'Chinese' || language === 'Korean') {
+      clone.h2.max *= 1.02; clone.h2.min *= 1.01;
+      clone.h3.max *= 1.03; clone.h3.min *= 1.02;
+  clone.body.max *= 1.04; clone.body.min *= 1.03;
+  if (clone.subtitle) { clone.subtitle.max *= 1.02; clone.subtitle.min *= 1.015; }
+      clone.caption.max *= 1.03; clone.caption.min *= 1.02;
+      clone.footnote.max *= 1.02; clone.footnote.min *= 1.01;
     }
-    // CJK slight adjustments: headings compressed a bit, body expanded slightly
-    clone.display.max *= 1.00; clone.display.min *= 1.00;
-    clone.h1.max *= 1.00; clone.h1.min *= 1.00;
-    clone.h2.max *= 1.02; clone.h2.min *= 1.01;
-    clone.h3.max *= 1.03; clone.h3.min *= 1.02;
-    clone.body.max *= 1.04; clone.body.min *= 1.03;
-    clone.caption.max *= 1.03; clone.caption.min *= 1.02;
-    clone.footnote.max *= 1.02; clone.footnote.min *= 1.01;
+    if (typefaceLineHeightTweak) {
+      const f = 1 + typefaceLineHeightTweak;
+      Object.values(clone).forEach(r => { r.max *= f; r.min *= f; });
+    }
     return clone;
-  }, [language, lineHeightMultipliers]);
+  }, [language, lineHeightMultipliers, typefaceLineHeightTweak]);
 
   // clamp() tokens per role with per-role min scales
   const fluidFormulas = useMemo(() => {
@@ -566,7 +702,24 @@ export function ContextualVisualization(props: VizProps) {
     const adaptedUnitless = adaptLineHeight(roleHint || 'body', size, baseRaw / size, scriptKey); // adapt returns unitless multiplier
     const adaptedPx = adaptedUnitless * size;
     const lh = Math.max(10, Math.round(adaptedPx * densityLHFactor));
-    const label = `${size}px//${lh}px`;
+    // Attempt to surface semantic role in tooltip: prefer explicit roleHint, otherwise infer via nearest semanticBase value
+    let roleName = roleHint;
+    if (!roleName) {
+  const candidateRoles: string[] = ['display','h1','h2','h3','subtitle','body','caption','footnote'];
+  let best: { role:string; diff:number } | null = null;
+      candidateRoles.forEach(r => {
+        const expected = semanticBase[r];
+        if (expected != null) {
+          const diff = Math.abs(expected - size);
+          if (!best || diff < best.diff) best = { role: r, diff };
+        }
+      });
+      if (best) {
+        const b = best as { role:string; diff:number };
+        if (b.diff <= Math.max(1.5, size * 0.12)) roleName = b.role;
+      }
+    }
+    const label = roleName ? `${roleName}:${size}px//${lh}px` : `${size}px//${lh}px`;
     const merged = {
       ...(element.props.style || {}),
       fontSize: `${size}px`,
@@ -631,6 +784,8 @@ export function ContextualVisualization(props: VizProps) {
       resolveSize={resolveSize} resolveLineHeight={resolveLineHeight} typographic={typographic} safeText={safeText} tArray={tArray}
       buildSpacingDynamics={buildSpacingDynamics} styles={styles as any}
       debugSpacingOverlay={debugSpacingOverlay}
+      onRemapRole={handleRemapRole}
+      getSemanticSize={getSemanticSize}
     /></ScenarioCapture>;
   } else if (context === 'Chat') {
     desiredElement = <ScenarioCapture name="Chat"><ChatScenario
@@ -638,6 +793,8 @@ export function ContextualVisualization(props: VizProps) {
       spacingMap={spacingMap as any} spacingTokens={spacingTokens} language={language} isRTL={isRTL} activeLocale={activeLocale} darkDoc={darkDoc}
       resolveSize={resolveSize} resolveLineHeight={resolveLineHeight} typographic={typographic} safeText={safeText} tArray={tArray}
       buildSpacingDynamics={buildSpacingDynamics} styles={styles as any}
+        onRemapRole={handleRemapRole}
+        getSemanticSize={getSemanticSize}
     /></ScenarioCapture>;
   } else if (context === 'Spreadsheet') {
     desiredElement = <ScenarioCapture name="Spreadsheet"><SpreadsheetScenario
@@ -645,6 +802,8 @@ export function ContextualVisualization(props: VizProps) {
       spacingMap={spacingMap as any} spacingTokens={spacingTokens} language={language} isRTL={isRTL} activeLocale={activeLocale} darkDoc={darkDoc}
       resolveSize={resolveSize} resolveLineHeight={resolveLineHeight} typographic={typographic} safeText={safeText} tArray={tArray}
       buildSpacingDynamics={buildSpacingDynamics} styles={styles as any}
+        onRemapRole={handleRemapRole}
+        getSemanticSize={getSemanticSize}
     /></ScenarioCapture>;
   } else if (context === 'Word Processing' || context === 'Document') {
     desiredElement = <ScenarioCapture name="Document"><DocumentScenario
@@ -652,6 +811,8 @@ export function ContextualVisualization(props: VizProps) {
       spacingMap={spacingMap as any} spacingTokens={spacingTokens} language={language} isRTL={isRTL} activeLocale={activeLocale} darkDoc={darkDoc}
       resolveSize={resolveSize} resolveLineHeight={resolveLineHeight} typographic={typographic} safeText={safeText} tArray={tArray}
       buildSpacingDynamics={buildSpacingDynamics} styles={styles as any}
+        onRemapRole={handleRemapRole}
+        getSemanticSize={getSemanticSize}
     /></ScenarioCapture>;
   } else if (context === 'Code Editor') {
     desiredElement = <ScenarioCapture name="CodeEditor"><CodeEditorScenario
@@ -659,6 +820,8 @@ export function ContextualVisualization(props: VizProps) {
       spacingMap={spacingMap as any} spacingTokens={spacingTokens} language={language} isRTL={isRTL} activeLocale={activeLocale} darkDoc={darkDoc}
       resolveSize={resolveSize} resolveLineHeight={resolveLineHeight} typographic={typographic} safeText={safeText} tArray={tArray}
       buildSpacingDynamics={buildSpacingDynamics} styles={styles as any}
+        onRemapRole={handleRemapRole}
+        getSemanticSize={getSemanticSize}
     /></ScenarioCapture>;
   } else if (context === 'Email Client') {
     desiredElement = <ScenarioCapture name="Email"><EmailScenario
@@ -669,6 +832,8 @@ export function ContextualVisualization(props: VizProps) {
       emailSelectedIdx={emailSelectedIdx} setEmailSelectedIdx={setEmailSelectedIdx}
       emailMobileView={emailMobileView} setEmailMobileView={setEmailMobileView}
       emailVeryNarrowRef={emailVeryNarrowRef}
+        onRemapRole={handleRemapRole}
+        getSemanticSize={getSemanticSize}
     /></ScenarioCapture>;
   } else if (context === 'Kanban Board') {
     desiredElement = <ScenarioCapture name="Kanban"><KanbanScenario
@@ -676,6 +841,8 @@ export function ContextualVisualization(props: VizProps) {
       spacingMap={spacingMap as any} spacingTokens={spacingTokens} language={language} isRTL={isRTL} activeLocale={activeLocale} darkDoc={darkDoc}
       resolveSize={resolveSize} resolveLineHeight={resolveLineHeight} typographic={typographic} safeText={safeText} tArray={tArray}
       buildSpacingDynamics={buildSpacingDynamics} styles={styles as any}
+        onRemapRole={handleRemapRole}
+        getSemanticSize={getSemanticSize}
     /></ScenarioCapture>;
   } else if (context === 'Marketing Landing') {
     desiredElement = <ScenarioCapture name="Marketing"><MarketingScenario
@@ -683,6 +850,8 @@ export function ContextualVisualization(props: VizProps) {
       spacingMap={spacingMap as any} spacingTokens={spacingTokens} language={language} isRTL={isRTL} activeLocale={activeLocale} darkDoc={darkDoc}
       resolveSize={resolveSize} resolveLineHeight={resolveLineHeight} typographic={typographic} safeText={safeText} tArray={tArray}
       buildSpacingDynamics={buildSpacingDynamics} styles={styles as any}
+        onRemapRole={handleRemapRole}
+        getSemanticSize={getSemanticSize}
     /></ScenarioCapture>;
   } else {
     desiredElement = <ScenarioCapture name="Document"><DocumentScenario
@@ -710,7 +879,7 @@ export function ContextualVisualization(props: VizProps) {
       } else if (platform === 'Tablet') {
         setWidth(w => (w !== 834 ? 834 : w)); setMinViewport(600); setMaxViewport(1180);
       } else if (platform === 'Web/Desktop' || platform === 'Desktop' || platform === 'Web') {
-        setWidth(w => (w !== 1280 ? 1280 : w)); setMinViewport(360); setMaxViewport(1440);
+  setWidth(w => (w !== 1920 ? 1920 : w)); setMinViewport(360); setMaxViewport(1920);
       }
     }
   }, [platform]);
@@ -731,16 +900,16 @@ export function ContextualVisualization(props: VizProps) {
   }, [externalViewportWidth]);
 
   return (
-    <div className={styles.layout} dir={isRTL? 'rtl':'ltr'}>
+  <div className={styles.layout} dir={isRTL? 'rtl':'ltr'} style={{ fontFamily: activeFontFamily }}>
       <Title2>Contextual Visualization</Title2>
-      {/* Debug panel removed after verification. If needed again, reintroduce here. */}
       <div className={styles.controlsBar}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap:'wrap', flex:1, minWidth:0 }}>
           <label style={{ fontSize: 12, fontWeight: 600 }}>Viewport Width</label>
           <input
             type="range"
             min={320}
-            max={1600}
+            // Allow exploration slightly beyond 1920 for ultra-wide checks
+            max={2200}
             value={width}
             onChange={e => { const v = Number(e.target.value); userAdjustedWidthRef.current = true; setWidth(v); onViewportChange && onViewportChange(v); }}
             style={{ flex:1, minWidth:160 }}
@@ -769,11 +938,17 @@ export function ContextualVisualization(props: VizProps) {
                 {['Latin','Japanese','Chinese','Korean','Arabic'].map(l => <Option key={l} value={l}>{l}</Option>)}
               </Dropdown>
             </div>
+            <div style={{ display:'flex', flexDirection:'column', gap:4 }}>
+              <span style={{ fontSize:11, fontWeight:600 }}>Typeface</span>
+              <Dropdown size="small" value={typefaceId} selectedOptions={[typefaceId]} onOptionSelect={(_,d)=> setTypefaceId(d.optionValue as string)}>
+                {typefaceProfiles.map(tp => <Option key={tp.id} value={tp.id}>{tp.label}</Option>)}
+              </Dropdown>
+            </div>
             <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
               <label style={{ fontSize: 11 }}>Min VW</label>
               <Input size="small" style={{ width: 70 }} value={minViewport.toString()} onChange={(_,d)=>{ markManual(); setMinViewport(Number(d.value)||360);} } />
               <label style={{ fontSize: 11 }}>Max VW</label>
-              <Input size="small" style={{ width: 70 }} value={maxViewport.toString()} onChange={(_,d)=>{ markManual(); setMaxViewport(Number(d.value)||1440);} } />
+              <Input size="small" style={{ width: 70 }} value={maxViewport.toString()} onChange={(_,d)=>{ markManual(); setMaxViewport(Number(d.value)||1920);} } />
               <label style={{ fontSize: 11 }}>Base Min</label>
               <Input size="small" style={{ width: 60 }} value={hybridBaseMin.toString()} onChange={(_,d)=>{ markManual(); setHybridBaseMin(Number(d.value)||14);} } />
               <label style={{ fontSize: 11 }}>Base Max</label>
@@ -825,10 +1000,50 @@ export function ContextualVisualization(props: VizProps) {
           </div>
         )}
       </div>
+      {/* Mapping toggle moved below sandbox */}
+      <div style={{ display:'flex', alignItems:'center', gap:12, margin:'12px 0 8px' }}>
+        <div style={{ display:'flex', gap:6 }} role="group" aria-label="Semantic mapping mode">
+          {(['suggested','custom'] as const).map(m => (
+            <button
+              key={m}
+              onClick={()=> setMappingMode(m)}
+              aria-pressed={mappingMode===m}
+              style={{
+                padding:'4px 10px',
+                fontSize:11,
+                borderRadius:8,
+                border: mappingMode===m? '1px solid #2563eb':'1px solid #d0d7de',
+                background: mappingMode===m? '#eef5ff':'#fff',
+                cursor:'pointer',
+                fontWeight:500,
+                letterSpacing:0.25,
+                transition:'background 120ms, border-color 120ms'
+              }}
+            >{m}</button>
+          ))}
+        </div>
+        <span style={{ fontSize:11, opacity:0.65 }}>
+          {mappingMode === 'suggested' ? 'Suggested mapping (locked)' : 'Custom mapping (drag to remap)'}
+        </span>
+      </div>
       <div style={{ display: 'flex', justifyContent: 'center' }}>
         <div className={styles.viewportShell} style={{ width, transition: 'width 220ms cubic-bezier(.4,0,.2,1)' }} data-viz-shell>
+          {activeDragSemantic && (
+            <style>{`
+              [data-viz-shell] [data-logical] { position: relative; }
+              [data-viz-shell] [data-logical]:hover { outline: 1.5px solid #2563eb; outline-offset:2px; }
+              [data-viz-shell] [data-logical].drag-target-hint { outline:1.5px dashed #2563eb; outline-offset:2px; }
+            `}</style>
+          )}
           <div className={styles.viewportInner} dir={isRTL? 'rtl':'ltr'}>
-            {scenario}
+            {/* Pass correct mapping and drag state to scenario */}
+            {React.cloneElement(scenario, {
+              semanticMapping: mappingMode === 'suggested' ? suggestedMapping : customMapping,
+              onRemapRole: handleRemapRole,
+              getSemanticSize,
+              // Always pass through activeDragSemantic so user gets immediate feedback before auto-switch
+              activeDragSemantic,
+            })}
           </div>
           <div className={styles.viewportMeta}>{width}px • {platform} • {context} • {density}</div>
           {hoverInfo && (
@@ -840,6 +1055,14 @@ export function ContextualVisualization(props: VizProps) {
       </div>
       {previewTokensOpen && (
         <div style={{ fontFamily: 'ui-monospace, monospace', fontSize: 12, background: '#f5f7f9', border: '1px solid #e2e5e8', padding: '16px 20px', borderRadius: 8, maxWidth: 1180, lineHeight: 1.45 }}>
+          {debugRolesActive && (
+            <div style={{ background:'#fff7d6', border:'1px solid #e6d580', padding:'8px 10px', borderRadius:6, marginBottom:12 }}>
+              <strong style={{ fontSize:11 }}>Role Derivation Debug</strong>
+              <pre style={{ margin:'6px 0 0', fontSize:11 }}>{JSON.stringify(roles, null, 2)}</pre>
+              <p style={{ margin:'4px 0 0', fontSize:10 }}>Positives: {steps} • Negatives: {negativeSteps} • Active ramp length: {activeRamp.length}</p>
+              {!roles.find(r=>r.role==='body') && <p style={{ margin:0, fontSize:10, color:'#b00', fontWeight:600 }}>WARNING: body role missing!</p>}
+            </div>
+          )}
           <strong style={{ fontSize: 12 }}>Fluid Typography Tokens (CSS)</strong>
           {(() => {
             const baselineUnit = language === 'Arabic' ? 5 : 4; // example heuristic
@@ -861,6 +1084,32 @@ export function ContextualVisualization(props: VizProps) {
             );
           })()}
           <Divider style={{ margin: '16px 0' }} />
+          <strong style={{ fontSize: 12 }}>Typeface Diagnostics</strong>
+          {(() => {
+            const rows = roles.map((r,i) => {
+              const original = activeRamp[i];
+              const adjusted = typefaceAdjustedRamp[i];
+              const delta = +(adjusted - original).toFixed(3);
+              return { role: r.role, original, adjusted, delta };
+            });
+            return (
+              <table style={{ width:'100%', borderCollapse:'collapse', fontSize:11, marginTop:8 }}>
+                <thead><tr><th style={{ textAlign:'left', padding:'4px 6px' }}>Role</th><th style={{ padding:'4px 6px', textAlign:'right' }}>Orig</th><th style={{ padding:'4px 6px', textAlign:'right' }}>Adj</th><th style={{ padding:'4px 6px', textAlign:'right' }}>Δ</th></tr></thead>
+                <tbody>
+                  {rows.map(r => (
+                    <tr key={r.role} style={{ borderTop:'1px solid #eceef0', background: Math.abs(r.delta) > 0.5 ? '#fef9e6':'transparent' }}>
+                      <td style={{ padding:'4px 6px' }}>{r.role}</td>
+                      <td style={{ padding:'4px 6px', textAlign:'right' }}>{r.original?.toFixed(2)}</td>
+                      <td style={{ padding:'4px 6px', textAlign:'right' }}>{r.adjusted?.toFixed(2)}</td>
+                      <td style={{ padding:'4px 6px', textAlign:'right', color: r.delta>0 ? '#107c10' : (r.delta<0 ? '#b00' : 'inherit') }}>{r.delta.toFixed(2)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            );
+          })()}
+          <p style={{ margin:'8px 0 0', fontSize:10, opacity:0.7 }}>Scale {typefaceScale.toFixed(3)} • Ratio damping {typefaceRatioDamping ? (typefaceRatioDamping*100).toFixed(1)+'%' : '0%'} • LH tweak {typefaceLineHeightTweak ? (typefaceLineHeightTweak*100).toFixed(1)+'%' : '0%'}</p>
+          <Divider style={{ margin: '16px 0' }} />
           <strong style={{ fontSize: 12 }}>JSON (sizes)</strong>
           <pre style={{ margin: '8px 0 0', whiteSpace: 'pre-wrap' }}>{JSON.stringify(fluidFormulas, null, 2)}</pre>
           {fluidLineHeights && (
@@ -878,7 +1127,7 @@ export function ContextualVisualization(props: VizProps) {
       {/* Contextual Scale Report (dynamic per current state) */}
       <section style={{ marginTop: 40, maxWidth: 1180, background:'#fff', border:'1px solid #e5e7eb', borderRadius:12, padding:'32px 34px 40px', boxShadow:'0 2px 6px rgba(0,0,0,0.04)', display:'flex', flexDirection:'column', gap:28 }}>
         {(() => {
-          const rolesOrder = ['display','h1','h2','h3','body','caption','footnote'];
+          const rolesOrder = ['display','h1','h2','h3','subtitle','body','caption','footnote'];
           const currentSizes = rolesOrder.map(r => ({ role: r, size: Math.round(resolveSize(r)), lineHeight: resolveLineHeight(r, Math.round(resolveSize(r))) }));
           // Prepare compare diff if requested
           let diffRows: { role: string; suggested: number; custom: number; delta: number; deltaPct: string }[] = [];
@@ -928,7 +1177,7 @@ export function ContextualVisualization(props: VizProps) {
             <>
               <header>
                 <h2 style={{ margin:'0 0 6px', fontSize:24, lineHeight:'1.15', fontWeight:600 }}>Contextual Typography Report</h2>
-                <p style={{ margin:0, fontSize:14, opacity:0.75 }}>Scenario: <strong>{context}</strong> • Platform: <strong>{platform}</strong> • Density: <strong>{density}</strong> • Language: <strong>{language}</strong> • Viewport: <strong>{width}px</strong> • Ramp Mode: <strong>{rampMode}</strong></p>
+                <p style={{ margin:0, fontSize:14, opacity:0.75 }}>Scenario: <strong>{context}</strong> • Platform: <strong>{platform}</strong> • Density: <strong>{density}</strong> • Language: <strong>{language}</strong> • Typeface: <strong>{typefaceProfile.label}</strong> (scale {typefaceScale.toFixed(3)}) • Viewport: <strong>{width}px</strong> • Ramp Mode: <strong>{rampMode}</strong></p>
               </header>
               <div style={{ display:'grid', gap:28, gridTemplateColumns:'repeat(auto-fit,minmax(260px,1fr))' }}>
                 <div>

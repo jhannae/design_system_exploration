@@ -1,10 +1,18 @@
 import type { ScenarioProps } from './types';
+import { useState } from 'react';
 
 export function ChatScenario(props: ScenarioProps) {
-  const { density, spacingMap, spacingTokens, resolveSize, typographic, safeText, tArray, activeLocale, language, styles } = props;
-  const h1 = resolveSize('h1');
-  const body = resolveSize('body');
-  const caption = resolveSize('caption');
+  const { density, spacingMap, spacingTokens, resolveSize, resolveLineHeight, typographic, safeText, tArray, activeLocale, language, styles, semanticMapping, onRemapRole, getSemanticSize } = props;
+  const mapSize = (logicalId:string, fallback:string) => {
+    if (getSemanticSize) return getSemanticSize(logicalId, fallback);
+    const semantic = (semanticMapping && semanticMapping[logicalId]) || fallback;
+    const size = resolveSize(semantic);
+    const lineHeight = resolveLineHeight(semantic, size);
+    return { size, lineHeight, semantic };
+  };
+  const { size: h1, lineHeight: h1LH } = mapSize('chat.title','h1');
+  const { size: body } = mapSize('chat.message.body','body');
+  const { size: caption, lineHeight: captionLH } = mapSize('chat.message.meta','caption');
   const baseMsgs: string[] = tArray<string>(activeLocale,'chat.messages');
   const msgs: string[] = density === 'compact'
     ? baseMsgs.slice(0, 6).map(m => m.length > 72 ? m.slice(0, 72) + '…' : m)
@@ -38,19 +46,44 @@ export function ChatScenario(props: ScenarioProps) {
   const mixBase = density==='compact'? spacingMap.sm : spacingMap.md;
   const mixColGap = Math.round(mixBase * (0.9 + ratioT * 0.35));
 
+  // Drag hover logic (grouped IDs)
+  const [dragHoverId, setDragHoverId] = useState<string|null>(null);
+  const dragEnter = (id:string)=> setDragHoverId(id);
+  const dragLeave = (id:string)=> setDragHoverId(prev=> prev===id? null: prev);
+  const dragStyle = (id:string): React.CSSProperties | undefined => {
+    if (!dragHoverId) return undefined;
+    if (dragHoverId === id) return { outline:'1.5px solid #2563eb', outlineOffset:2, background:'rgba(37,99,235,0.05)' };
+    return { opacity:0.28, transition:'opacity 120ms' };
+  };
+  const dnd = (logicalId:string) => ({
+    onDragEnter:(e:any)=>{ e.preventDefault(); dragEnter(logicalId); },
+    onDragLeave:()=> dragLeave(logicalId),
+    onDragOver:(e:any)=>{ e.preventDefault(); },
+    onDrop:(e:any)=>{ e.preventDefault(); const role=e.dataTransfer.getData('text/x-semantic-role'); if(role&&onRemapRole) onRemapRole(logicalId, role); dragLeave(logicalId); },
+    'data-logical': logicalId,
+    style: dragStyle(logicalId)
+  });
   return (
     <div className={styles.chatThread} style={{ gap: threadGap, padding: `${spacingMap.lg}px ${spacingMap.xl}px` }}>
-      {typographic(<div style={{ fontWeight: 600, marginBottom: spacingMap.sm }}>{safeText('chat.title')}</div>, h1, Math.round(h1 * 1.15))}
+      <div {...dnd('chat.title')}>
+        {typographic(<div style={{ fontWeight: 600, marginBottom: spacingMap.sm }}>{safeText('chat.title')}</div>, h1, h1LH)}
+      </div>
       {msgs.map((msg, i) => (
         <div key={i} style={{ display: 'flex', flexDirection: i % 2 ? 'row-reverse' : 'row', gap: bubbleGap }}>
           <div className={styles.chatMsg} style={{ background: i % 2 ? '#daf0ff' : '#fff', textAlign: language==='Arabic' ? 'right' : undefined, padding: `${bubblePadY}px ${bubblePadX}px` }}>
-            {typographic(<div style={{ lineHeight: 1.45 }}>{msg}</div>, body, Math.round(body * 1.45))}
-            {typographic(<div style={{ opacity: 0.6, marginTop: density==='compact'? spacingMap.xs : spacingMap.sm }}>09:3{i} • {safeText('chat.delivered')}</div>, caption, Math.round(caption * 1.2))}
+            <div {...dnd('chat.message.body')}>
+              {typographic(<div style={{ lineHeight: 1.45 }}>{msg}</div>, body, Math.round(body * 1.45))}
+            </div>
+            <div {...dnd('chat.message.meta')}>
+              {typographic(<div style={{ opacity: 0.6, marginTop: density==='compact'? spacingMap.xs : spacingMap.sm }}>09:3{i} • {safeText('chat.delivered')}</div>, caption, captionLH)}
+            </div>
           </div>
         </div>
       ))}
       <div style={{ marginTop: spacingMap.md, display:'flex', flexDirection:'column', gap: mixColGap }}>
-        {tArray<string>(activeLocale,'chat.mixedSamples').map((m: string, i: number)=> typographic(<div key={i} style={{ opacity:0.8 }}>{m}</div>, body, Math.round(body*1.35)))}
+        <div {...dnd('chat.sample.mixed')}>
+          {tArray<string>(activeLocale,'chat.mixedSamples').map((m: string, i: number)=> typographic(<div key={i} style={{ opacity:0.8 }}>{m}</div>, body, Math.round(body*1.35)))}
+        </div>
       </div>
     </div>
   );

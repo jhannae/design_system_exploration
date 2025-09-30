@@ -1,12 +1,21 @@
 import type { ScenarioProps } from './types';
+import { useState } from 'react';
 
 export function EmailScenario(props: ScenarioProps) {
-  const { density, spacingMap, spacingTokens, resolveSize, typographic, tArray, activeLocale, safeText, buildSpacingDynamics } = props as any;
+  const { density, spacingMap, spacingTokens, resolveSize, resolveLineHeight, typographic, tArray, activeLocale, safeText, buildSpacingDynamics, semanticMapping, onRemapRole, getSemanticSize } = props as any;
   const { emailSelectedIdx, setEmailSelectedIdx, emailMobileView, setEmailMobileView, emailVeryNarrowRef } = props as any;
   const width = (props as any).width as number;
-  const h2 = resolveSize('h2');
-  const body = resolveSize('body');
-  const caption = resolveSize('caption');
+  // Semantic size resolver (grouped logical IDs)
+  const mapSize = (logicalId: string, fallback: string) => {
+    if (getSemanticSize) return getSemanticSize(logicalId, fallback);
+    const semantic = (semanticMapping && semanticMapping[logicalId]) || fallback;
+    const size = resolveSize(semantic);
+    const lineHeight = resolveLineHeight(semantic, size);
+    return { size, lineHeight, semantic };
+  };
+  const { size: h2, lineHeight: h2LH } = mapSize('email.sidebar.title','h2');
+  const { size: body, lineHeight: bodyLH } = mapSize('email.list.subject','body');
+  const { size: caption, lineHeight: captionLH } = mapSize('email.list.meta','caption');
   const baseSubjects = tArray(activeLocale,'email.subjects') as string[];
   const emailBody1 = safeText('email.body1');
   const emailBody2 = safeText('email.body2');
@@ -47,25 +56,60 @@ export function EmailScenario(props: ScenarioProps) {
   const backMarginBottom = backGap;
   const foldersGap = Math.max(4, Math.round(dynEmail.itemGap * (density==='compact'? 0.55 : density==='comfortable'? 0.95 : 0.75)));
   const metaGap = Math.max(8, Math.round(dynEmail.itemGap * 0.9));
+  // Drag hover (parity with dashboard)
+  const [dragHoverId, setDragHoverId] = useState<string|null>(null);
+  const dragEnter = (id:string) => setDragHoverId(id);
+  const dragLeave = (id:string) => setDragHoverId(prev => prev===id? null : prev);
+  const dragStyle = (id:string): React.CSSProperties | undefined => {
+    if (!dragHoverId) return undefined;
+    if (dragHoverId === id) return { outline:'1.5px solid #2563eb', outlineOffset:2, background:'rgba(37,99,235,0.05)' };
+    return { opacity:0.28, transition:'opacity 120ms' };
+  };
+  const commonDnD = (logicalId:string) => ({
+    onDragEnter:(e:any)=>{ e.preventDefault(); dragEnter(logicalId); },
+    onDragLeave:()=> dragLeave(logicalId),
+    onDragOver:(e:any)=>{ e.preventDefault(); },
+    onDrop:(e:any)=>{ e.preventDefault(); const role=e.dataTransfer.getData('text/x-semantic-role'); if(role&&onRemapRole) onRemapRole(logicalId, role); dragLeave(logicalId); },
+    'data-logical': logicalId,
+    style: dragStyle(logicalId)
+  });
   return (
     <div style={{ display:'flex', flexDirection: veryNarrow? 'column':'row', height:'100%', padding: outerPad, gap: outerGap, minWidth:0 }}>
       {!veryNarrow && (
         <div style={{ flex:'0 0 180px', display:'flex', flexDirection:'column', gap: foldersGap, background:'#f4f5f7', border:'1px solid #e2e5e8', borderRadius:8, padding: columnPad, overflow:'auto' }}>
-          {typographic(<div style={{ fontWeight:600, marginBottom:4 }}>{safeText('email.inbox')}</div>, h2, Math.round(h2*1.1))}
-          {folders.map(f => typographic(<div key={f} style={{ padding:`${Math.round(listItemPadY*0.8)}px ${Math.round(listItemPadX*0.8)}px`, borderRadius:4, background: f==='Inbox'? '#ffffff':'transparent', fontWeight: f==='Inbox'?600:500 }}>{f}</div>, body, Math.round(body*1.2)))}
+          <div {...commonDnD('email.sidebar.title')}>
+            {typographic(<div style={{ fontWeight:600, marginBottom:4 }}>{safeText('email.inbox')}</div>, h2, h2LH)}
+          </div>
+          {folders.map(f => (
+            <div key={f} {...commonDnD('email.folder.name')}>
+              {typographic(<div style={{ padding:`${Math.round(listItemPadY*0.8)}px ${Math.round(listItemPadX*0.8)}px`, borderRadius:4, background: f==='Inbox'? '#ffffff':'transparent', fontWeight: f==='Inbox'?600:500 }}>{f}</div>, body, bodyLH)}
+            </div>
+          ))}
         </div>
       )}
       {(!veryNarrow || emailMobileView==='list') && (
         <div style={{ flex: narrow? '0 0 auto':'0 0 300px', display:'flex', flexDirection:'column', gap: listGap, background:'#f8f9fa', border:'1px solid #e2e5e8', borderRadius:8, padding: columnPad, overflow:'auto', minWidth:0, minHeight: veryNarrow? undefined : Math.round(readingPadTop * 4) }}>
-          {veryNarrow && typographic(<div style={{ fontWeight:600, marginBottom:4 }}>{safeText('email.inbox')}</div>, h2, Math.round(h2*1.1))}
+          {veryNarrow && (
+            <div {...commonDnD('email.sidebar.title')}>
+              {typographic(<div style={{ fontWeight:600, marginBottom:4 }}>{safeText('email.inbox')}</div>, h2, h2LH)}
+            </div>
+          )}
           {subjects.map((s: string, i: number)=> (
             <button key={i} onClick={()=> { setEmailSelectedIdx && setEmailSelectedIdx(i); if (veryNarrow && setEmailMobileView) setEmailMobileView('reading'); }} style={{ textAlign:'left', cursor:'pointer', padding:`${listItemPadY}px ${listItemPadX}px ${(listItemPadY+Math.round(spacingMap.xs*0.4))}px`, borderRadius:6, border:'1px solid '+ (i===safeIdx? '#62a3ff':'#e2e5e8'), background: i===safeIdx ? '#e6f2ff':'#fff', display:'flex', flexDirection:'column', gap: density==='compact'? Math.max(2, Math.round(spacingMap.xs*0.5)) : density==='comfortable'? spacingMap.sm : Math.round(spacingMap.xs*0.75) }}>
-              {typographic(<div style={{ fontWeight:500, whiteSpace:'nowrap', overflow:'hidden', textOverflow:'ellipsis' }}>{s}</div>, body, Math.round(body*1.18))}
-              {density!=='compact' && typographic(<div style={{ opacity:0.7, fontWeight:400, whiteSpace:'nowrap', overflow:'hidden', textOverflow:'ellipsis' }}>{previewFor(i)}</div>, caption, Math.round(caption*1.05))}
-              {typographic(<div style={{ opacity:0.5, fontWeight:400, display:'flex', justifyContent:'space-between', gap: metaGap }}>
-                <span style={{ whiteSpace:'nowrap', overflow:'hidden', textOverflow:'ellipsis', flex:1 }}>Today • 2:{i}4 PM</span>
-                <span style={{ whiteSpace:'nowrap' }}>Team</span>
-              </div>, caption, Math.round(caption*1.0))}
+              <div {...commonDnD('email.list.subject')}>
+                {typographic(<div style={{ fontWeight:500, whiteSpace:'nowrap', overflow:'hidden', textOverflow:'ellipsis' }}>{s}</div>, body, bodyLH)}
+              </div>
+              {density!=='compact' && (
+                <div {...commonDnD('email.list.preview')}>
+                  {typographic(<div style={{ opacity:0.7, fontWeight:400, whiteSpace:'nowrap', overflow:'hidden', textOverflow:'ellipsis' }}>{previewFor(i)}</div>, caption, captionLH)}
+                </div>
+              )}
+              <div {...commonDnD('email.list.meta')}>
+                {typographic(<div style={{ opacity:0.5, fontWeight:400, display:'flex', justifyContent:'space-between', gap: metaGap }}>
+                  <span style={{ whiteSpace:'nowrap', overflow:'hidden', textOverflow:'ellipsis', flex:1 }}>Today • 2:{i}4 PM</span>
+                  <span style={{ whiteSpace:'nowrap' }}>Team</span>
+                </div>, caption, captionLH)}
+              </div>
             </button>
           ))}
         </div>
@@ -78,15 +122,27 @@ export function EmailScenario(props: ScenarioProps) {
               {typographic(<div style={{ fontWeight:600, flex:1, whiteSpace:'nowrap', overflow:'hidden', textOverflow:'ellipsis' }}>{subjects[safeIdx]}</div>, h2, Math.round(h2*1.05))}
             </div>
           )}
-          {typographic(<h2 style={{ fontWeight:600, margin: '0 0 8px' }}>{subjects[safeIdx]}</h2>, h2, Math.round(h2*1.15))}
-          {typographic(<div style={{ display:'flex', gap:12, flexWrap:'wrap', opacity:0.6, marginBottom:12 }}>
-            <span>From: Product Team</span><span>To: You</span><span>CC: Leadership</span>
-          </div>, caption, Math.round(caption*1.05))}
-          {typographic(<p style={{ lineHeight: density==='compact'?1.4:1.55, margin: '0 0 16px' }}>{emailBody1}</p>, body, Math.round(body*(density==='compact'?1.4:1.55)))}
-          {density!=='compact' && typographic(<p style={{ lineHeight:1.55, margin: '0 0 16px' }}>{emailBody2}</p>, body, Math.round(body*1.55))}
-          {typographic(<div style={{ display:'flex', gap:8, flexWrap:'wrap', opacity:0.7 }}>
-            <span>#roadmap</span><span>#alignment</span><span>#goals</span>
-          </div>, caption, Math.round(caption*1.05))}
+          <div {...commonDnD('email.read.subject')}>
+            {typographic(<h2 style={{ fontWeight:600, margin: '0 0 8px' }}>{subjects[safeIdx]}</h2>, h2, h2LH)}
+          </div>
+          <div {...commonDnD('email.read.meta')}>
+            {typographic(<div style={{ display:'flex', gap:12, flexWrap:'wrap', opacity:0.6, marginBottom:12 }}>
+              <span>From: Product Team</span><span>To: You</span><span>CC: Leadership</span>
+            </div>, caption, captionLH)}
+          </div>
+          <div {...commonDnD('email.read.body.primary')}>
+            {typographic(<p style={{ lineHeight: density==='compact'?1.4:1.55, margin: '0 0 16px' }}>{emailBody1}</p>, body, Math.round(body*(density==='compact'?1.4:1.55)))}
+          </div>
+          {density!=='compact' && (
+            <div {...commonDnD('email.read.body.secondary')}>
+              {typographic(<p style={{ lineHeight:1.55, margin: '0 0 16px' }}>{emailBody2}</p>, body, Math.round(body*1.55))}
+            </div>
+          )}
+          <div {...commonDnD('email.read.tags')}>
+            {typographic(<div style={{ display:'flex', gap:8, flexWrap:'wrap', opacity:0.7 }}>
+              <span>#roadmap</span><span>#alignment</span><span>#goals</span>
+            </div>, caption, captionLH)}
+          </div>
         </div>
       )}
     </div>

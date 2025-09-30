@@ -1,11 +1,19 @@
 import type { ScenarioProps } from './types';
+import { useState } from 'react';
 
 export function MarketingScenario(props: ScenarioProps) {
-  const { density, resolveSize, typographic, safeText, spacingMap, spacingTokens, buildSpacingDynamics } = props as any;
-  const display = resolveSize('display');
-  const h2 = resolveSize('h2');
-  const body = resolveSize('body');
-  const caption = resolveSize('caption');
+  const { density, resolveSize, resolveLineHeight, typographic, safeText, spacingMap, spacingTokens, buildSpacingDynamics, semanticMapping, onRemapRole, getSemanticSize } = props as any;
+  const mapSize = (logicalId:string, fallback:string) => {
+    if (getSemanticSize) return getSemanticSize(logicalId, fallback);
+    const semantic = (semanticMapping && semanticMapping[logicalId]) || fallback;
+    const size = resolveSize(semantic);
+    const lineHeight = resolveLineHeight(semantic, size);
+    return { size, lineHeight, semantic };
+  };
+  const { size: display, lineHeight: displayLH } = mapSize('marketing.heroLead','display');
+  const { size: h2, lineHeight: h2LH } = mapSize('marketing.tagline','h2');
+  const { size: body, lineHeight: bodyLH } = mapSize('marketing.ctaPrimary','body');
+  const { size: caption, lineHeight: captionLH } = mapSize('marketing.footer','caption');
   const rawTag = safeText('marketing.tagline');
   const footerText = safeText('marketing.footer');
   const tagline = density==='compact' ? rawTag.split(/(?<=[.!?])\s+/)[0] : density==='comfortable' ? rawTag + ' ' + footerText : rawTag;
@@ -26,17 +34,43 @@ export function MarketingScenario(props: ScenarioProps) {
   const footerMarginTop = Math.round(heroPadY * (density==='compact'? 0.5 : density==='comfortable'? 0.68 : 0.6));
   const taglineMarginTop = Math.round(dynMkt.threadGap * (density==='compact'? 0.8 : 1.1));
   const ctasMarginTop = Math.round(dynMkt.threadGap * (density==='compact'? 1.2 : density==='comfortable'? 1.55 : 1.4));
+  const [dragHoverId, setDragHoverId] = useState<string|null>(null);
+  const dragEnter = (id:string)=> setDragHoverId(id);
+  const dragLeave = (id:string)=> setDragHoverId(prev=> prev===id? null: prev);
+  const dragStyle = (id:string): React.CSSProperties | undefined => {
+    if (!dragHoverId) return undefined;
+    if (dragHoverId === id) return { outline:'1.5px solid #2563eb', outlineOffset:2, background:'rgba(255,255,255,0.08)' };
+    return { opacity:0.3, transition:'opacity 120ms' };
+  };
+  const dnd = (logicalId:string) => ({
+    onDragEnter:(e:any)=>{ e.preventDefault(); dragEnter(logicalId); },
+    onDragLeave:()=> dragLeave(logicalId),
+    onDragOver:(e:any)=>{ e.preventDefault(); },
+    onDrop:(e:any)=>{ e.preventDefault(); const role=e.dataTransfer.getData('text/x-semantic-role'); if(role&&onRemapRole) onRemapRole(logicalId, role); dragLeave(logicalId); },
+    'data-logical': logicalId,
+    style: dragStyle(logicalId)
+  });
   return (
     <section>
       <div style={{ position:'relative', padding: heroPadding, background: 'linear-gradient(135deg,#0f4667,#2a5470,#4b6c75)', color:'#fff', overflow:'hidden', borderRadius:12 }}>
         <div style={{ position:'absolute', inset:0, background: 'radial-gradient(circle at 30% 30%,rgba(255,255,255,0.18),transparent 60%)', pointerEvents:'none' }} />
-        {typographic(<h1 style={{ fontWeight: 700, margin: 0, maxWidth: 'min(900px,90vw)', lineHeight: 1.05, wordBreak:'break-word' }}>{safeText('marketing.heroLead')} <span style={{ background: 'linear-gradient(90deg,#ffdc60,#ff9d2e)', WebkitBackgroundClip: 'text', color: 'transparent' }}> {safeText('marketing.heroEmph')}</span></h1>, display, Math.round(display * 1.05))}
-        {typographic(<p style={{ fontWeight: 500, maxWidth: 'min(720px,88vw)', lineHeight: 1.25, margin: `${taglineMarginTop}px 0 0` }}>{tagline}</p>, h2, Math.round(h2 * 1.25))}
-        <div style={{ marginTop: ctasMarginTop, display: 'flex', gap: ctaGap, flexWrap: 'wrap', justifyContent: 'flex-start' }}>
-          {typographic(<button style={{ padding: ctaPaddingPrimary, borderRadius: 8, background: '#fff', color: '#0f4667', fontWeight: 600, border: 'none', boxShadow: '0 1px 3px rgba(0,0,0,0.25)' }}>{safeText('marketing.ctaPrimary')}</button>, body, Math.round(body * 1.2))}
-          {typographic(<button style={{ padding: ctaPaddingSecondary, borderRadius: 8, background: 'rgba(255,255,255,0.12)', color: '#fff', fontWeight: 500, border: '1px solid rgba(255,255,255,0.4)', backdropFilter: 'blur(4px)' }}>{safeText('marketing.ctaSecondary')}</button>, body, Math.round(body * 1.2))}
+        <div {...dnd('marketing.heroLead')}>
+          {typographic(<h1 style={{ fontWeight: 700, margin: 0, maxWidth: 'min(900px,90vw)', lineHeight: 1.05, wordBreak:'break-word' }}>{safeText('marketing.heroLead')} <span style={{ background: 'linear-gradient(90deg,#ffdc60,#ff9d2e)', WebkitBackgroundClip: 'text', color: 'transparent' }}> {safeText('marketing.heroEmph')}</span></h1>, display, displayLH)}
         </div>
-        {typographic(<div style={{ opacity: 0.75, marginTop: footerMarginTop }}>{footerText}</div>, caption, Math.round(caption * 1.15))}
+        <div {...dnd('marketing.tagline')}>
+          {typographic(<p style={{ fontWeight: 500, maxWidth: 'min(720px,88vw)', lineHeight: 1.25, margin: `${taglineMarginTop}px 0 0` }}>{tagline}</p>, h2, h2LH)}
+        </div>
+        <div style={{ marginTop: ctasMarginTop, display: 'flex', gap: ctaGap, flexWrap: 'wrap', justifyContent: 'flex-start' }}>
+          <div {...dnd('marketing.ctaPrimary')}>
+            {typographic(<button style={{ padding: ctaPaddingPrimary, borderRadius: 8, background: '#fff', color: '#0f4667', fontWeight: 600, border: 'none', boxShadow: '0 1px 3px rgba(0,0,0,0.25)' }}>{safeText('marketing.ctaPrimary')}</button>, body, bodyLH)}
+          </div>
+            <div {...dnd('marketing.ctaSecondary')}>
+              {typographic(<button style={{ padding: ctaPaddingSecondary, borderRadius: 8, background: 'rgba(255,255,255,0.12)', color: '#fff', fontWeight: 500, border: '1px solid rgba(255,255,255,0.4)', backdropFilter: 'blur(4px)' }}>{safeText('marketing.ctaSecondary')}</button>, body, bodyLH)}
+            </div>
+        </div>
+        <div {...dnd('marketing.footer')}>
+          {typographic(<div style={{ opacity: 0.75, marginTop: footerMarginTop }}>{footerText}</div>, caption, captionLH)}
+        </div>
       </div>
     </section>
   );

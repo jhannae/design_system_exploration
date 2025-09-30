@@ -222,7 +222,7 @@ export const createEmptyReport = (): TypographyReport => ({
     intervalRatio: 1.25,
     steps: 0,
     viewportMinPx: 360,
-    viewportMaxPx: 1440,
+  viewportMaxPx: 1920,
     generationMode: 'suggested',
     timestamp: new Date().toISOString(),
   },

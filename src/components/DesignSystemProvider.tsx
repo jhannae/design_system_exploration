@@ -48,7 +48,7 @@ export const DesignSystemProvider: React.FC<{
   scenario: string;
   platform: string;
   initialViewport?: number;
-}> = ({ children, density, scenario, platform, initialViewport = 1280 }) => {
+}> = ({ children, density, scenario, platform, initialViewport = 1920 }) => {
   const [viewportWidth, setViewportWidth] = useState(initialViewport);
   const [params, setParamsState] = useState<SpacingParams>({
     baseSpace: 8,
@@ -58,7 +58,7 @@ export const DesignSystemProvider: React.FC<{
     snap: 2,
     fluid: true,
     fluidMinVw: 640,
-    fluidMaxVw: 1600,
+  fluidMaxVw: 1920,
     fluidGain: 0.18,
     baseMin: 8,
   baseMax: 20,
@@ -76,7 +76,7 @@ export const DesignSystemProvider: React.FC<{
     snap: 2,
     fluid: true,
     fluidMinVw: 640,
-    fluidMaxVw: 1600,
+  fluidMaxVw: 1920,
     fluidGain: 0.18,
     baseMin: 8,
     baseMax: 20,
@@ -94,7 +94,7 @@ export const DesignSystemProvider: React.FC<{
     snap: 2,
     fluid: true,
     fluidMinVw: 640,
-    fluidMaxVw: 1600,
+  fluidMaxVw: 1920,
     fluidGain: 0.18,
     baseMin: 8,
     baseMax: 20,

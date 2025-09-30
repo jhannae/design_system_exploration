@@ -1,11 +1,19 @@
 import type { ScenarioProps } from './types';
+import { useState } from 'react';
 
 // Extracted from renderSpreadsheet in ContextualVisualization
 export function SpreadsheetScenario(props: ScenarioProps) {
-  const { density, spacingMap, spacingTokens, resolveSize, typographic, safeText, buildSpacingDynamics, isRTL } = props as any;
-  const h2 = resolveSize('h2');
-  const body = resolveSize('body');
-  const caption = resolveSize('caption');
+  const { density, spacingMap, spacingTokens, resolveSize, resolveLineHeight, typographic, safeText, buildSpacingDynamics, isRTL, semanticMapping, onRemapRole, getSemanticSize } = props as any;
+  const mapSize = (logicalId:string, fallback:string) => {
+    if (getSemanticSize) return getSemanticSize(logicalId, fallback);
+    const semantic = (semanticMapping && semanticMapping[logicalId]) || fallback;
+    const size = resolveSize(semantic);
+    const lineHeight = resolveLineHeight(semantic, size);
+    return { size, lineHeight, semantic };
+  };
+  const { size: h2, lineHeight: h2LH } = mapSize('spreadsheet.title','h2');
+  const { size: body, lineHeight: bodyLH } = mapSize('spreadsheet.table.cell','body');
+  const { size: caption, lineHeight: captionLH } = mapSize('spreadsheet.fx.label','caption');
   const baseRows = [
     { category: 'Revenue', q1: 182500, q2: 191200, q3: 205400, q4: 219100, forecast: 824000, prior: 760300, note: 'Seasonal uplift in Q4 driven by promos.' },
     { category: 'COGS', q1: 72500, q2: 74400, q3: 78100, q4: 81200, forecast: 306200, prior: 295400, note: 'Input costs stabilized.' },
@@ -62,50 +70,72 @@ export function SpreadsheetScenario(props: ScenarioProps) {
     ytd: acc.ytd + r.ytd,
     variance: acc.variance + r.variance
   }), { q1:0,q2:0,q3:0,q4:0,forecast:0,prior:0,ytd:0,variance:0 });
+  const [dragHoverId, setDragHoverId] = useState<string|null>(null);
+  const dragEnter = (id:string)=> setDragHoverId(id);
+  const dragLeave = (id:string)=> setDragHoverId(prev=> prev===id? null: prev);
+  const dragStyle = (id:string): React.CSSProperties | undefined => {
+    if (!dragHoverId) return undefined;
+    if (dragHoverId === id) return { outline:'1.5px solid #2563eb', outlineOffset:2, background:'rgba(37,99,235,0.05)' };
+    return { opacity:0.3, transition:'opacity 120ms' };
+  };
+  const dnd = (logicalId:string) => ({
+    onDragEnter:(e:any)=>{ e.preventDefault(); dragEnter(logicalId); },
+    onDragLeave:()=> dragLeave(logicalId),
+    onDragOver:(e:any)=>{ e.preventDefault(); },
+    onDrop:(e:any)=>{ e.preventDefault(); const role=e.dataTransfer.getData('text/x-semantic-role'); if(role&&onRemapRole) onRemapRole(logicalId, role); dragLeave(logicalId); },
+    'data-logical': logicalId,
+    style: dragStyle(logicalId)
+  });
   return (
     <div style={{ padding: outerPad }}>
-      {typographic(<div style={{ fontWeight:600, marginBottom: titleMarginBottom }}>{safeText('spreadsheet.title')}</div>, h2, Math.round(h2*1.15))}
+      <div {...dnd('spreadsheet.title')}>
+        {typographic(<div style={{ fontWeight:600, marginBottom: titleMarginBottom }}>{safeText('spreadsheet.title')}</div>, h2, h2LH)}
+      </div>
       <div style={{ display:'flex', alignItems:'center', gap: fxBarGap, marginBottom: fxBarMarginBottom, background:'#f3f4f6', padding: `${fxBarPadY}px ${fxBarPadX}px`, borderRadius:6 }}>
-        {typographic(<span style={{ opacity:0.7 }}>{safeText('spreadsheet.fx')}</span>, caption, Math.round(caption*1.1))}
-        {typographic(<input value="=YTD(E3:H3)" readOnly style={{ flex:1, border:'none', background:'transparent', fontFamily:'monospace' }} />, body, Math.round(body*1.3))}
+        <div {...dnd('spreadsheet.fx.label')}>
+          {typographic(<span style={{ opacity:0.7 }}>{safeText('spreadsheet.fx')}</span>, caption, captionLH)}
+        </div>
+        <div {...dnd('spreadsheet.fx.input')} style={{ flex:1 }}>
+          {typographic(<input value="=YTD(E3:H3)" readOnly style={{ width:'100%', border:'none', background:'transparent', fontFamily:'monospace' }} />, body, Math.round(body*1.3))}
+        </div>
       </div>
       <div style={{ overflow:'auto', border:'1px solid #e2e5e8', borderRadius:tableRadius }}>
         <table style={{ borderCollapse:'separate', borderSpacing:0, width:'100%', minWidth: showNote? 1040 : 880 }}>
           <thead>
             <tr>
-              <th style={{ background:'#f8f9fa', position:'sticky', [isRTL? 'right':'left']:0, zIndex:5, top:0, padding: headPad, textAlign:isRTL? 'right':'left', [isRTL? 'borderLeft':'borderRight']:'1px solid #e2e5e8', boxShadow: isRTL? '-4px 0 6px -4px rgba(0,0,0,0.12)':'4px 0 6px -4px rgba(0,0,0,0.12)' }}>{typographic(<span>Category</span>, caption, Math.round(caption*1.1))}</th>
-              {['Q1','Q2','Q3','Q4','YTD'].map(col => <th key={col} style={{ background:'#f8f9fa', position:'sticky', top:0, padding: headPad }}>{typographic(<span>{col}</span>, caption, Math.round(caption*1.1))}</th>)}
-              {showForecast && <th style={{ background:'#f8f9fa', position:'sticky', top:0, padding: headPad }}>{typographic(<span>Forecast</span>, caption, Math.round(caption*1.1))}</th>}
-              {showPrior && <th style={{ background:'#f8f9fa', position:'sticky', top:0, padding: headPad }}>{typographic(<span>Prior</span>, caption, Math.round(caption*1.1))}</th>}
-              {showGrowth && <th style={{ background:'#f8f9fa', position:'sticky', top:0, padding: headPad }}>{typographic(<span>Growth %</span>, caption, Math.round(caption*1.1))}</th>}
-              {showVariance && <th style={{ background:'#f8f9fa', position:'sticky', top:0, padding: headPad }}>{typographic(<span>Variance</span>, caption, Math.round(caption*1.1))}</th>}
-              {showNote && <th style={{ background:'#f8f9fa', position:'sticky', top:0, padding: headPad, textAlign:'left' }}>{typographic(<span>Note</span>, caption, Math.round(caption*1.1))}</th>}
+              <th {...dnd('spreadsheet.table.head')} style={{ background:'#f8f9fa', position:'sticky', [isRTL? 'right':'left']:0, zIndex:5, top:0, padding: headPad, textAlign:isRTL? 'right':'left', [isRTL? 'borderLeft':'borderRight']:'1px solid #e2e5e8', boxShadow: isRTL? '-4px 0 6px -4px rgba(0,0,0,0.12)':'4px 0 6px -4px rgba(0,0,0,0.12)' }}>{typographic(<span>Category</span>, caption, captionLH)}</th>
+              {['Q1','Q2','Q3','Q4','YTD'].map(col => <th key={col} {...dnd('spreadsheet.table.head')} style={{ background:'#f8f9fa', position:'sticky', top:0, padding: headPad }}>{typographic(<span>{col}</span>, caption, captionLH)}</th>)}
+              {showForecast && <th {...dnd('spreadsheet.table.head')} style={{ background:'#f8f9fa', position:'sticky', top:0, padding: headPad }}>{typographic(<span>Forecast</span>, caption, captionLH)}</th>}
+              {showPrior && <th {...dnd('spreadsheet.table.head')} style={{ background:'#f8f9fa', position:'sticky', top:0, padding: headPad }}>{typographic(<span>Prior</span>, caption, captionLH)}</th>}
+              {showGrowth && <th {...dnd('spreadsheet.table.head')} style={{ background:'#f8f9fa', position:'sticky', top:0, padding: headPad }}>{typographic(<span>Growth %</span>, caption, captionLH)}</th>}
+              {showVariance && <th {...dnd('spreadsheet.table.head')} style={{ background:'#f8f9fa', position:'sticky', top:0, padding: headPad }}>{typographic(<span>Variance</span>, caption, captionLH)}</th>}
+              {showNote && <th {...dnd('spreadsheet.table.head')} style={{ background:'#f8f9fa', position:'sticky', top:0, padding: headPad, textAlign:'left' }}>{typographic(<span>Note</span>, caption, captionLH)}</th>}
             </tr>
           </thead>
           <tbody>
             {withDerived.map((r:any,i:number)=> (
               <tr key={i} style={{ background: i%2? '#fcfcfd':'#ffffff' }}>
-                <th style={{ position:'sticky', [isRTL? 'right':'left']:0, zIndex:3, background: i%2? '#fcfcfd':'#ffffff', textAlign:isRTL? 'right':'left', padding: cellPad, fontWeight:500, [isRTL? 'borderLeft':'borderRight']:'1px solid #e2e5e8', boxShadow: isRTL? '-2px 0 4px -2px rgba(0,0,0,0.08)':'2px 0 4px -2px rgba(0,0,0,0.08)' }}>{typographic(<span>{r.category}</span>, body, Math.round(body*1.15))}</th>
-                <td style={{ padding: cellPad, textAlign:'right' }}>{typographic(<span>{numberFormat(r.q1)}</span>, body, Math.round(body*1.1))}</td>
-                <td style={{ padding: cellPad, textAlign:'right' }}>{typographic(<span>{numberFormat(r.q2)}</span>, body, Math.round(body*1.1))}</td>
-                <td style={{ padding: cellPad, textAlign:'right' }}>{typographic(<span>{numberFormat(r.q3)}</span>, body, Math.round(body*1.1))}</td>
-                <td style={{ padding: cellPad, textAlign:'right' }}>{typographic(<span>{numberFormat(r.q4)}</span>, body, Math.round(body*1.1))}</td>
-                <td style={{ padding: cellPad, textAlign:'right', fontWeight:500 }}>{typographic(<span>{numberFormat(r.ytd)}</span>, body, Math.round(body*1.15))}</td>
-                {showForecast && <td style={{ padding: cellPad, textAlign:'right' }}>{typographic(<span>{numberFormat(r.forecast)}</span>, body, Math.round(body*1.1))}</td>}
-                {showPrior && <td style={{ padding: cellPad, textAlign:'right' }}>{typographic(<span>{numberFormat(r.prior)}</span>, body, Math.round(body*1.1))}</td>}
-                {showGrowth && <td style={{ padding: cellPad, textAlign:'right', color: varianceColor(r.growth) }}>{typographic(<span>{numberFormat(r.growth, true)}</span>, body, Math.round(body*1.05))}</td>}
-                {showVariance && <td style={{ padding: cellPad, textAlign:'right', color: varianceColor(r.variance) }}>{typographic(<span>{numberFormat(r.variance)}</span>, body, Math.round(body*1.05))}</td>}
-                {showNote && <td style={{ padding: cellPad, textAlign:'left', maxWidth: 240 }}>{typographic(<span style={{ opacity:0.75 }}>{r.note}</span>, caption, Math.round(caption*1.05))}</td>}
+                <th {...dnd('spreadsheet.table.cell')} style={{ position:'sticky', [isRTL? 'right':'left']:0, zIndex:3, background: i%2? '#fcfcfd':'#ffffff', textAlign:isRTL? 'right':'left', padding: cellPad, fontWeight:500, [isRTL? 'borderLeft':'borderRight']:'1px solid #e2e5e8', boxShadow: isRTL? '-2px 0 4px -2px rgba(0,0,0,0.08)':'2px 0 4px -2px rgba(0,0,0,0.08)' }}>{typographic(<span>{r.category}</span>, body, bodyLH)}</th>
+                <td {...dnd('spreadsheet.table.cell')} style={{ padding: cellPad, textAlign:'right' }}>{typographic(<span>{numberFormat(r.q1)}</span>, body, Math.round(body*1.1))}</td>
+                <td {...dnd('spreadsheet.table.cell')} style={{ padding: cellPad, textAlign:'right' }}>{typographic(<span>{numberFormat(r.q2)}</span>, body, Math.round(body*1.1))}</td>
+                <td {...dnd('spreadsheet.table.cell')} style={{ padding: cellPad, textAlign:'right' }}>{typographic(<span>{numberFormat(r.q3)}</span>, body, Math.round(body*1.1))}</td>
+                <td {...dnd('spreadsheet.table.cell')} style={{ padding: cellPad, textAlign:'right' }}>{typographic(<span>{numberFormat(r.q4)}</span>, body, Math.round(body*1.1))}</td>
+                <td {...dnd('spreadsheet.table.cell')} style={{ padding: cellPad, textAlign:'right', fontWeight:500 }}>{typographic(<span>{numberFormat(r.ytd)}</span>, body, Math.round(body*1.15))}</td>
+                {showForecast && <td {...dnd('spreadsheet.table.cell')} style={{ padding: cellPad, textAlign:'right' }}>{typographic(<span>{numberFormat(r.forecast)}</span>, body, Math.round(body*1.1))}</td>}
+                {showPrior && <td {...dnd('spreadsheet.table.cell')} style={{ padding: cellPad, textAlign:'right' }}>{typographic(<span>{numberFormat(r.prior)}</span>, body, Math.round(body*1.1))}</td>}
+                {showGrowth && <td {...dnd('spreadsheet.table.cell')} style={{ padding: cellPad, textAlign:'right', color: varianceColor(r.growth) }}>{typographic(<span>{numberFormat(r.growth, true)}</span>, body, Math.round(body*1.05))}</td>}
+                {showVariance && <td {...dnd('spreadsheet.table.cell')} style={{ padding: cellPad, textAlign:'right', color: varianceColor(r.variance) }}>{typographic(<span>{numberFormat(r.variance)}</span>, body, Math.round(body*1.05))}</td>}
+                {showNote && <td {...dnd('spreadsheet.table.note')} style={{ padding: cellPad, textAlign:'left', maxWidth: 240 }}>{typographic(<span style={{ opacity:0.75 }}>{r.note}</span>, caption, Math.round(caption*1.05))}</td>}
               </tr>
             ))}
             {density!=='compact' && (
               <tr style={{ background:'#f1f5f9' }}>
-                <th style={{ position:'sticky', [isRTL? 'right':'left']:0, zIndex:4, background:'#f1f5f9', textAlign:isRTL? 'right':'left', padding: cellPad, fontWeight:600, [isRTL? 'borderLeft':'borderRight']:'1px solid #e2e5e8', boxShadow: isRTL? '-2px 0 4px -2px rgba(0,0,0,0.08)':'2px 0 4px -2px rgba(0,0,0,0.08)' }}>{typographic(<span>Total</span>, body, Math.round(body*1.2))}</th>
-                {['q1','q2','q3','q4','ytd'].map(k => <td key={k} style={{ padding: cellPad, textAlign:'right' }}>{typographic(<span>{numberFormat((summary as any)[k])}</span>, body, Math.round(body*1.05))}</td>)}
-                {showForecast && <td style={{ padding: cellPad, textAlign:'right' }}>{typographic(<span>{numberFormat(summary.forecast)}</span>, body, Math.round(body*1.05))}</td>}
-                {showPrior && <td style={{ padding: cellPad, textAlign:'right' }}>{typographic(<span>{numberFormat(summary.prior)}</span>, body, Math.round(body*1.05))}</td>}
-                {showGrowth && <td style={{ padding: cellPad, textAlign:'right', color: varianceColor((summary.ytd - summary.prior)/(summary.prior||1)) }}>{typographic(<span>{numberFormat((summary.ytd - summary.prior)/(summary.prior||1), true)}</span>, body, Math.round(body*1.0))}</td>}
-                {showVariance && <td style={{ padding: cellPad, textAlign:'right', color: varianceColor(summary.variance) }}>{typographic(<span>{numberFormat(summary.variance)}</span>, body, Math.round(body*1.0))}</td>}
+                <th {...dnd('spreadsheet.table.cell')} style={{ position:'sticky', [isRTL? 'right':'left']:0, zIndex:4, background:'#f1f5f9', textAlign:isRTL? 'right':'left', padding: cellPad, fontWeight:600, [isRTL? 'borderLeft':'borderRight']:'1px solid #e2e5e8', boxShadow: isRTL? '-2px 0 4px -2px rgba(0,0,0,0.08)':'2px 0 4px -2px rgba(0,0,0,0.08)' }}>{typographic(<span>Total</span>, body, Math.round(body*1.2))}</th>
+                {['q1','q2','q3','q4','ytd'].map(k => <td key={k} {...dnd('spreadsheet.table.cell')} style={{ padding: cellPad, textAlign:'right' }}>{typographic(<span>{numberFormat((summary as any)[k])}</span>, body, Math.round(body*1.05))}</td>)}
+                {showForecast && <td {...dnd('spreadsheet.table.cell')} style={{ padding: cellPad, textAlign:'right' }}>{typographic(<span>{numberFormat(summary.forecast)}</span>, body, Math.round(body*1.05))}</td>}
+                {showPrior && <td {...dnd('spreadsheet.table.cell')} style={{ padding: cellPad, textAlign:'right' }}>{typographic(<span>{numberFormat(summary.prior)}</span>, body, Math.round(body*1.05))}</td>}
+                {showGrowth && <td {...dnd('spreadsheet.table.cell')} style={{ padding: cellPad, textAlign:'right', color: varianceColor((summary.ytd - summary.prior)/(summary.prior||1)) }}>{typographic(<span>{numberFormat((summary.ytd - summary.prior)/(summary.prior||1), true)}</span>, body, Math.round(body*1.0))}</td>}
+                {showVariance && <td {...dnd('spreadsheet.table.cell')} style={{ padding: cellPad, textAlign:'right', color: varianceColor(summary.variance) }}>{typographic(<span>{numberFormat(summary.variance)}</span>, body, Math.round(body*1.0))}</td>}
                 {showNote && <td style={{ padding: cellPad }} />}
               </tr>
             )}
